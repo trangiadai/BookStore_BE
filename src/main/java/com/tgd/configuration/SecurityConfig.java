@@ -58,6 +58,7 @@ public class SecurityConfig {
 								.requestMatchers(HttpMethod.POST, "/stripe/webhook").permitAll()
 								.requestMatchers("/users/profile").authenticated()
 								.requestMatchers(HttpMethod.GET, "/users", "/users/search").hasRole("ADMIN")
+								.requestMatchers(HttpMethod.GET, "/products/trash").hasRole("ADMIN")
 								.requestMatchers(HttpMethod.GET, "/categories/**", "/products/**").permitAll()
 								.requestMatchers(HttpMethod.GET, "/reviews/products/{productId}").permitAll()
 								.requestMatchers("/admin/**").hasRole("ADMIN")
