@@ -78,36 +78,28 @@ public class ChatbotService {
 	}
 
 	private String handleMessage(Jwt jwt, Long accountId, String userPrompt) {
-
-		// Step 1: Get or create session
 		ChatSession session = sessionRepository.findByAccountId(accountId).orElseGet(() -> {
 			ChatSession newSession = new ChatSession();
 			newSession.setAccountId(accountId);
 			return sessionRepository.save(newSession);
 		});
-
 		session.setUpdatedAt(Instant.now());
 		sessionRepository.save(session);
 
-		// Step 2: Save user message immediately
 		ChatMessage userDbMsg = new ChatMessage();
 		userDbMsg.setSessionId(session.getId());
 		userDbMsg.setRole(ChatbotRole.USER.name());
 		userDbMsg.setContent(userPrompt);
 		messageRepository.save(userDbMsg);
 
-		// Greetings and thanks do not need the (slow) model
 		String quick = quickReply(userPrompt);
 		if (quick != null) {
 			saveAssistantMessage(session.getId(), quick);
 			return quick;
 		}
 
-		// Step 3: Load history
 		List<ChatMessage> latestMessagesDesc = messageRepository
 				.findTop20BySessionIdOrderByCreatedAtDesc(session.getId());
-		// Reverse the list so it is in proper chronological order (oldest -> newest)
-		// for the AI
 		List<ChatMessage> history = new ArrayList<>(latestMessagesDesc);
 		Collections.reverse(history);
 		if (history.size() > MAX_HISTORY_MESSAGES) {
@@ -124,8 +116,6 @@ public class ChatbotService {
 			return cartReply.get();
 		}
 
-		// Step 4: Map MongoDB history to Spring AI messages so the model remembers past
-		// turns
 		List<Message> aiPromptMessages = new ArrayList<>();
 		for (ChatMessage msg : history) {
 			if (ChatbotRole.USER.name().equalsIgnoreCase(msg.getRole())) {
@@ -140,7 +130,7 @@ public class ChatbotService {
 		// -> Spring AI executes tool -> Model generates final response text)
 		String aiReply;
 		try {
-			aiReply = chatClient.prompt().messages(aiPromptMessages).tools(bookstoreTools) // 👈 Enables your cart and
+			aiReply = chatClient.prompt().messages(aiPromptMessages).tools(bookstoreTools) // Enables the cart and
 																							// order tools
 					.call().content();
 		} catch (Exception e) {
@@ -155,7 +145,6 @@ public class ChatbotService {
 			aiReply = "I haven't changed your cart yet. To add or remove a book, tell me its title, for example: add <title> to my cart, or remove <title> from my cart.";
 		}
 
-		// Step 6: Save assistant response to MongoDB
 		saveAssistantMessage(session.getId(), aiReply);
 
 		return aiReply;
@@ -177,10 +166,6 @@ public class ChatbotService {
 	private static final Pattern THANKS = Pattern
 			.compile("^(thanks|thank you|thank you very much|thanks a lot|cam on|cam on ban)$");
 
-	/**
-	 * A fixed answer for a bare greeting or thanks, or null when the message needs
-	 * the model.
-	 */
 	static String quickReply(String prompt) {
 		if (prompt == null) {
 			return null;
@@ -198,8 +183,6 @@ public class ChatbotService {
 
 	public List<ChatMessage> getChatHistory(Jwt jwt) {
 		Long accountId = Long.parseLong(jwt.getSubject());
-
-		// Find session, return empty list if no session exists yet
 		ChatSession session = sessionRepository.findByAccountId(accountId).orElse(null);
 		if (session == null) {
 			return new ArrayList<>();

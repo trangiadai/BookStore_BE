@@ -393,7 +393,6 @@ public class CartIntentHandler {
 
 	// ---------------------------------------------------------------- shared
 	// helpers
-
 	private static String cartSummary(CartResponse cart) {
 		if (cart == null) {
 			return "";
@@ -596,11 +595,6 @@ public class CartIntentHandler {
 	}
 
 	// ---------------------------------------------------------------- text helpers
-
-	/**
-	 * Lower-case, no accents, letters and digits separated by single spaces ("Giỏ
-	 * hàng!" -> "gio hang").
-	 */
 	static String fold(String s) {
 		if (s == null) {
 			return "";
