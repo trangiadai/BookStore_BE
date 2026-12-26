@@ -100,12 +100,6 @@ public class CartIntentHandler {
 	private final ProductService productService;
 	private final CartService cartService;
 
-	/**
-	 * @param history the saved conversation in chronological order; the newest
-	 *                entry is the customer's current message
-	 * @return the reply to send, or empty when this is not a cart request (the
-	 *         language model answers instead)
-	 */
 	public Optional<String> handle(Jwt jwt, String prompt, List<ChatMessage> history) {
 		String text = fold(prompt);
 		if (text.isEmpty()) {
@@ -114,7 +108,7 @@ public class CartIntentHandler {
 
 		List<ChatMessage> prior = history == null ? new ArrayList<>() : new ArrayList<>(history);
 		if (!prior.isEmpty() && ChatbotRole.USER.name().equalsIgnoreCase(prior.get(prior.size() - 1).getRole())) {
-			prior.remove(prior.size() - 1); // the current message
+			prior.remove(prior.size() - 1); // drop the newest entry, which is the current customer message
 		}
 		String previous = "";
 		if (!prior.isEmpty() && ChatbotRole.ASSISTANT.name().equalsIgnoreCase(prior.get(prior.size() - 1).getRole())) {
@@ -144,7 +138,7 @@ public class CartIntentHandler {
 		boolean offerPending = previous.toLowerCase(Locale.ROOT).contains("cart") && previous.contains("?");
 		boolean confirm = offerPending && yes;
 		if (!(explicitAdd || buy || confirm || awaitingAddChoice)) {
-			return Optional.empty(); // an ordinary message: no database work at all
+			return Optional.empty();
 		}
 
 		List<ProductResponse> catalogue = productService.getAllProducts(0, CATALOG_SCAN_LIMIT).getContent();
@@ -564,7 +558,6 @@ public class CartIntentHandler {
 	}
 
 	// ---------------------------------------------------------------- quantity
-
 	private static String withoutTitles(String text, List<ProductResponse> books) {
 		String t = " " + text + " ";
 		for (ProductResponse p : books) {

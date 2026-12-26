@@ -33,29 +33,22 @@ import com.tgd.repository.chatbot.ChatSessionRepository;
 @Service
 public class ChatbotService {
 	private static final Logger log = LoggerFactory.getLogger(ChatbotService.class);
-
-	// One model call per customer at a time. A local model is slow: if the browser
-	// gives up and the customer
-	// resends, the old call is still running, and piling up new ones only makes
-	// everything slower.
+	private static final int MAX_HISTORY_MESSAGES = 8;
 	private static final long STUCK_AFTER_MS = 150_000;
 
-	// Only the latest messages go to the model: a long history makes every answer
-	// slower and can overflow its context window
-	private static final int MAX_HISTORY_MESSAGES = 8;
 	private final ConcurrentHashMap<Long, Long> inFlight = new ConcurrentHashMap<>();
 	private final ChatSessionRepository sessionRepository;
 	private final ChatMessageRepository messageRepository;
-	private final ChatClient chatClient;
 	private final BookstoreTools bookstoreTools;
-	private final CartIntentHandler cartIntentHandler;
 	private final BookLinker bookLinker;
+	private final CartIntentHandler cartIntentHandler;
+	private final ChatClient chatClient;
 
 	public String processMessage(Jwt jwt, String userPrompt) {
 		Long accountId = Long.parseLong(jwt.getSubject());
 		long startedAt = System.currentTimeMillis();
-
 		Long runningSince = inFlight.putIfAbsent(accountId, startedAt);
+
 		if (runningSince != null) {
 			if (startedAt - runningSince < STUCK_AFTER_MS) {
 				log.warn("Chatbot: account {} sent a message while the previous one is still being answered",
@@ -67,7 +60,7 @@ public class ChatbotService {
 			inFlight.put(accountId, startedAt);
 		}
 
-		bookstoreTools.startNewMessage(); // fresh tool-call budget for this message
+		bookstoreTools.startNewMessage();
 		try {
 			return handleMessage(jwt, accountId, userPrompt);
 		} finally {
@@ -75,6 +68,11 @@ public class ChatbotService {
 			inFlight.remove(accountId, startedAt);
 			log.info("Chatbot: account {} answered in {} ms", accountId, System.currentTimeMillis() - startedAt);
 		}
+	}
+
+	/** The store books a reply mentions, for the chat window to turn into links. */
+	public List<BookRef> findBooks(String reply) {
+		return bookLinker.findBooks(reply);
 	}
 
 	private String handleMessage(Jwt jwt, Long accountId, String userPrompt) {
@@ -91,7 +89,7 @@ public class ChatbotService {
 		userDbMsg.setRole(ChatbotRole.USER.name());
 		userDbMsg.setContent(userPrompt);
 		messageRepository.save(userDbMsg);
-
+		
 		String quick = quickReply(userPrompt);
 		if (quick != null) {
 			saveAssistantMessage(session.getId(), quick);
@@ -101,11 +99,11 @@ public class ChatbotService {
 		List<ChatMessage> latestMessagesDesc = messageRepository
 				.findTop20BySessionIdOrderByCreatedAtDesc(session.getId());
 		List<ChatMessage> history = new ArrayList<>(latestMessagesDesc);
-		Collections.reverse(history);
 		if (history.size() > MAX_HISTORY_MESSAGES) {
-			history = new ArrayList<>(history.subList(history.size() - MAX_HISTORY_MESSAGES, history.size()));
+			history = new ArrayList<>(history.subList(0, MAX_HISTORY_MESSAGES));
 		}
-
+		Collections.reverse(history);
+		
 		// Cart requests ("add that book to my cart") are done by code, not by the
 		// model: a small model may say
 		// "added" without doing anything, or pick the wrong book. The reply below is
@@ -125,26 +123,21 @@ public class ChatbotService {
 			}
 		}
 
-		// Step 5: Call ChatClient with tools enabled
-		// ChatClient automatically handles the tool-calling loop (Model requests tool
-		// -> Spring AI executes tool -> Model generates final response text)
 		String aiReply;
 		try {
-			aiReply = chatClient.prompt().messages(aiPromptMessages).tools(bookstoreTools) // Enables the cart and
-																							// order tools
-					.call().content();
+			aiReply = chatClient.prompt().messages(aiPromptMessages).tools(bookstoreTools).call().content();
 		} catch (Exception e) {
 			log.error("Chatbot call failed for account {}", accountId, e);
 			aiReply = "I am currently experiencing connection issues. Please try again later.";
 		}
-
+		
 		// The model has no cart tool any more. If it still claims to have added
 		// something, that is not true.
 		if (FALSE_CART_CLAIM.matcher(aiReply).find()) {
 			log.warn("Chatbot: model claimed a cart change that did not happen; replacing its reply");
 			aiReply = "I haven't changed your cart yet. To add or remove a book, tell me its title, for example: add <title> to my cart, or remove <title> from my cart.";
 		}
-
+		
 		saveAssistantMessage(session.getId(), aiReply);
 
 		return aiReply;
@@ -157,7 +150,7 @@ public class ChatbotService {
 		assistantDbMsg.setContent(content);
 		messageRepository.save(assistantDbMsg);
 	}
-
+	
 	private static final Pattern FALSE_CART_CLAIM = Pattern.compile(
 			"(?i)(\\b(i('ve| have)?|we)\\s+(just\\s+)?(added|put|placed|removed|deleted|taken)\\b|\\b(has|have) been (added|removed|deleted)\\b|\\bis now in your cart\\b|\\bno longer in your cart\\b)");
 
@@ -187,29 +180,20 @@ public class ChatbotService {
 		if (session == null) {
 			return new ArrayList<>();
 		}
-
-		// Return chronological message history, with the store books each answer
-		// mentions (the chat window links them)
 		List<ChatMessage> messages = messageRepository.findBySessionIdOrderByCreatedAtAsc(session.getId());
 		bookLinker.attachTo(messages);
+
 		return messages;
 	}
 
-	/** The store books a reply mentions, for the chat window to turn into links. */
-	public List<BookRef> findBooks(String reply) {
-		return bookLinker.findBooks(reply);
-	}
-
 	public ChatbotService(ChatSessionRepository sessionRepository, ChatMessageRepository messageRepository,
-			ChatModel chatModel, BookstoreTools bookstoreTools, CartIntentHandler cartIntentHandler,
-			BookLinker bookLinker) {
+			BookstoreTools bookstoreTools, BookLinker bookLinker, CartIntentHandler cartIntentHandler,
+			ChatModel chatModel) {
 		this.sessionRepository = sessionRepository;
 		this.messageRepository = messageRepository;
 		this.bookstoreTools = bookstoreTools;
-		this.cartIntentHandler = cartIntentHandler;
 		this.bookLinker = bookLinker;
-
-		// Initialize ChatClient with your bookstore system instructions
+		this.cartIntentHandler = cartIntentHandler;
 		this.chatClient = ChatClient.builder(chatModel).defaultSystem(
 				"You are the shopping assistant of an online bookstore. Only discuss books, authors, genres, recommendations, prices, stock, the customer's cart and orders. "
 						+ "For anything else reply exactly: 'I am your bookstore assistant and can only help you with book-related inquiries and store services. How can I help you find a book today?' "
@@ -220,4 +204,5 @@ public class ChatbotService {
 						+ "Use at most two tool calls per message and never repeat a call.")
 				.build();
 	}
+
 }

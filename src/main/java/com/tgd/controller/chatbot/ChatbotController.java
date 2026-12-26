@@ -28,14 +28,11 @@ public class ChatbotController {
 
 	@GetMapping("/history")
 	public ResponseEntity<List<ChatMessage>> getChatHistory(@AuthenticationPrincipal Jwt jwt) {
-		List<ChatMessage> history = chatbotService.getChatHistory(jwt);
-
-		return ResponseEntity.ok(history);
+		return ResponseEntity.ok(chatbotService.getChatHistory(jwt));
 	}
 
 	public ChatbotController(ChatbotService chatbotService) {
 		super();
 		this.chatbotService = chatbotService;
 	}
-
 }
