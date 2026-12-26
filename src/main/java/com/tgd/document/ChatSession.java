@@ -12,7 +12,6 @@ public class ChatSession {
 
 	@Indexed(unique = true)
 	private Long accountId;
-
 	private Instant createdAt = Instant.now();
 	private Instant updatedAt = Instant.now();
 

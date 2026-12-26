@@ -27,10 +27,6 @@ public class BookLinker {
 	private static final int MAX_LINKS_PER_MESSAGE = 10;
 	private final ProductService productService;
 
-	/**
-	 * Books named in the text, in order of appearance, each only once. Never
-	 * throws: links are a nicety.
-	 */
 	public List<BookRef> findBooks(String text) {
 		if (text == null || text.isBlank()) {
 			return new ArrayList<>();
@@ -56,10 +52,6 @@ public class BookLinker {
 		return refs;
 	}
 
-	/**
-	 * Adds the book links to every assistant message of a saved conversation (one
-	 * catalogue query for all of them).
-	 */
 	public void attachTo(List<ChatMessage> messages) {
 		if (messages == null
 				|| messages.stream().noneMatch(m -> ChatbotRole.ASSISTANT.name().equalsIgnoreCase(m.getRole()))) {

@@ -6,8 +6,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -33,11 +35,14 @@ import com.tgd.service.payment.OrderService;
 @Component
 public class BookstoreTools {
 	private static final Logger log = LoggerFactory.getLogger(BookstoreTools.class);
-
 	private static final int CATALOG_SCAN_LIMIT = 1000;
 	private static final int DEFAULT_RESULTS = 5;
 	private static final int MAX_RESULTS = 10;
 	private static final int DESCRIPTION_PREVIEW_CHARS = 220;
+	private static final int MAX_TOOL_CALLS_PER_MESSAGE = 6;
+	// Results scoring below this share of the best match are dropped (no unrelated
+	// filler)
+	private static final double RELEVANCE_CUTOFF = 0.35;
 
 	// Words that carry no search meaning ("recommend me some good fantasy books" ->
 	// "fantasy")
@@ -50,39 +55,27 @@ public class BookstoreTools {
 
 	// Everyday genre words -> the category they belong to. A hit is a strong signal
 	// ("detective" => Mystery & Thriller).
-	private static final java.util.Map<String, String> GENRE_ALIASES = java.util.Map.ofEntries(
-			java.util.Map.entry("detective", "mystery"), java.util.Map.entry("detectives", "mystery"),
-			java.util.Map.entry("crime", "mystery"), java.util.Map.entry("whodunit", "mystery"),
-			java.util.Map.entry("murder", "mystery"), java.util.Map.entry("suspense", "thriller"),
-			java.util.Map.entry("memoir", "biography"), java.util.Map.entry("memoirs", "biography"),
-			java.util.Map.entry("autobiography", "biography"), java.util.Map.entry("programming", "technology"),
-			java.util.Map.entry("coding", "technology"), java.util.Map.entry("software", "technology"),
-			java.util.Map.entry("habits", "self-help"), java.util.Map.entry("productivity", "self-help"),
-			java.util.Map.entry("motivation", "self-help"), java.util.Map.entry("futuristic", "science fiction"));
+	private static final Map<String, String> GENRE_ALIASES = Map.ofEntries(Map.entry("detective", "mystery"),
+			Map.entry("detectives", "mystery"), Map.entry("crime", "mystery"), Map.entry("whodunit", "mystery"),
+			Map.entry("murder", "mystery"), Map.entry("suspense", "thriller"), Map.entry("memoir", "biography"),
+			Map.entry("memoirs", "biography"), Map.entry("autobiography", "biography"),
+			Map.entry("programming", "technology"), Map.entry("coding", "technology"),
+			Map.entry("software", "technology"), Map.entry("habits", "self-help"),
+			Map.entry("productivity", "self-help"), Map.entry("motivation", "self-help"),
+			Map.entry("futuristic", "science fiction"));
 
 	// Content words that usually point to a genre. A softer signal, because the
 	// word may also be a plain title word.
-	private static final java.util.Map<String, String> CONTENT_HINTS = java.util.Map.ofEntries(
-			java.util.Map.entry("dragon", "fantasy"), java.util.Map.entry("dragons", "fantasy"),
-			java.util.Map.entry("magic", "fantasy"), java.util.Map.entry("wizard", "fantasy"),
-			java.util.Map.entry("wizards", "fantasy"), java.util.Map.entry("space", "science fiction"));
+	private static final Map<String, String> CONTENT_HINTS = Map.ofEntries(Map.entry("dragon", "fantasy"),
+			Map.entry("dragons", "fantasy"), Map.entry("magic", "fantasy"), Map.entry("wizard", "fantasy"),
+			Map.entry("wizards", "fantasy"), Map.entry("space", "science fiction"));
 
-	// Results scoring below this share of the best match are dropped (no unrelated
-	// filler)
-	private static final double RELEVANCE_CUTOFF = 0.35;
-
-	// A message may use at most this many tool calls; a model stuck in a loop gets
-	// cut off.
-	private static final int MAX_TOOL_CALLS_PER_MESSAGE = 6;
 	private final ThreadLocal<Integer> toolCalls = ThreadLocal.withInitial(() -> 0);
+	private final CartService cartService;
+	private final OrderService orderService;
+	private final ProductService productService;
+	private final CategoryService categoryService;
 
-	public static class ToolBudgetExceededException extends RuntimeException {
-		public ToolBudgetExceededException() {
-			super("Tool-call limit reached for this message. Do not call any more tools; answer the customer now with what you already know.");
-		}
-	}
-
-	/** Called by ChatbotService before every customer message. */
 	public void startNewMessage() {
 		toolCalls.set(0);
 	}
@@ -96,31 +89,6 @@ public class BookstoreTools {
 		}
 	}
 
-	private final CartService cartService;
-	private final OrderService orderService;
-	private final ProductService productService;
-	private final CategoryService categoryService;
-
-	// ---- Result types (serialized to JSON for the model). The import price is
-	// deliberately NOT included. ----
-
-	public record BookInfo(Long productId, String title, String category, BigDecimal price, boolean inStock,
-			int availableQuantity, Double rating, String description) {
-	}
-
-	public record SearchResult(int count, String note, List<BookInfo> books) {
-	}
-
-	// Helper method to safely extract the Jwt object from the security context
-	private Jwt getCurrentJwt() {
-		Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-		if (auth != null && auth.getPrincipal() instanceof Jwt jwt) {
-			return jwt;
-		}
-		throw new RuntimeException("Unauthorized: No valid JWT found in security context");
-	}
-
-	// 1. Cart Inspection Tool
 	@Tool(description = "Get the logged-in customer's shopping cart: items, quantities, prices and total.")
 	public CartResponse getCustomerCart() {
 		checkBudget("getCustomerCart");
@@ -128,7 +96,6 @@ public class BookstoreTools {
 		return cartService.getMyCart(jwt);
 	}
 
-	// 2. Order Tracking & Status Tool
 	@Tool(description = "Get the logged-in customer's orders with their delivery and payment status.")
 	public List<OrderResponse> getCustomerOrders() {
 		checkBudget("getCustomerOrders");
@@ -136,14 +103,13 @@ public class BookstoreTools {
 		return orderService.getUserOrders(jwt);
 	}
 
-	// 4. Catalogue: categories
 	@Tool(description = "List the genres/categories the store sells.")
 	public List<String> listCategories() {
 		checkBudget("listCategories");
 		return categoryService.getAllCategories().stream().map(CategoryResponse::getName).collect(Collectors.toList());
 	}
 
-	// 5. Catalogue: search (ALWAYS used before recommending anything)
+	// Catalogue: search (ALWAYS used before recommending anything)
 	@Tool(description = "Search OUR STORE's catalogue (title, author, genre, description). Call it before recommending, describing or adding any book. "
 			+ "Returns only books that exist in the store, with productId, price and stock. An empty query browses the top-rated books.")
 	public SearchResult searchBooks(
@@ -166,13 +132,11 @@ public class BookstoreTools {
 				.filter(p -> priceCap == null
 						|| (p.getSellingPrice() != null && p.getSellingPrice().compareTo(priceCap) <= 0))
 				.map(p -> new Scored(p, score(p, phrase, tokens))).filter(s -> !textSearch || s.score > 0)
-				.sorted(Comparator.<Scored>comparingInt(s -> -s.score).thenComparing(s -> !isInStock(s.product)) // books
-																													// in
-																													// stock
-																													// first
+				.sorted(Comparator.<Scored>comparingInt(s -> -s.score).thenComparing(s -> !isInStock(s.product))
 						.thenComparing(s -> -(s.product.getAverageRating() == null ? 0d : s.product.getAverageRating()))
 						.thenComparing(s -> String.valueOf(s.product.getName())))
 				.collect(Collectors.toList());
+
 		int best = ranked.isEmpty() ? 0 : ranked.get(0).score;
 		double minScore = textSearch ? Math.max(1, Math.ceil(best * RELEVANCE_CUTOFF)) : 0;
 		List<BookInfo> books = ranked.stream().filter(s -> s.score >= minScore).limit(max).map(s -> toInfo(s.product))
@@ -193,7 +157,7 @@ public class BookstoreTools {
 				books);
 	}
 
-	// 6. Recommendations from the cart: the whole job in ONE call, so a small model
+	// Recommendations from the cart: the whole job in ONE call, so a small model
 	// does not have to chain tools
 	@Tool(description = "Recommend store books based on the customer's cart: same genres as the cart items, not already in the cart, in stock. "
 			+ "Use it when the customer asks for recommendations based on their cart.")
@@ -219,12 +183,13 @@ public class BookstoreTools {
 		}
 
 		Set<Long> inCart = new HashSet<>();
-		java.util.Map<String, Integer> genreWeight = new java.util.LinkedHashMap<>();
+		Map<String, Integer> genreWeight = new LinkedHashMap<>();
 		List<String> cartTitles = new ArrayList<>();
 		for (CartItemResponse item : items) {
 			inCart.add(item.getProductId());
 			cartTitles.add(item.getProductName());
 			try {
+				// This is used later ranks recommendations by genre popularity
 				genreWeight.merge(productService.getProductById(item.getProductId()).getCategoryName(), 1,
 						Integer::sum);
 			} catch (IllegalArgumentException e) {
@@ -233,13 +198,7 @@ public class BookstoreTools {
 		}
 
 		List<ProductResponse> catalogue = productService.getAllProducts(0, CATALOG_SCAN_LIMIT).getContent();
-		List<BookInfo> books = catalogue.stream()
-				.filter(p -> !inCart.contains(p.getId()) && isInStock(p)
-						&& genreWeight.containsKey(p.getCategoryName()))
-				.sorted(Comparator.<ProductResponse>comparingInt(p -> -genreWeight.get(p.getCategoryName()))
-						.thenComparing(p -> -(p.getAverageRating() == null ? 0d : p.getAverageRating()))
-						.thenComparing(p -> String.valueOf(p.getName())))
-				.limit(max).map(BookstoreTools::toInfo).collect(Collectors.toList());
+		List<BookInfo> books = collectBookInfo(catalogue, inCart, genreWeight, max);
 
 		log.info("AI tool recommendBooksFromCart(cart={}) -> {} result(s)", cartTitles, books.size());
 		String genres = String.join(", ", genreWeight.keySet());
@@ -254,6 +213,17 @@ public class BookstoreTools {
 	}
 
 	// ---------------------------------------------------------------- helpers
+
+	private List<BookInfo> collectBookInfo(List<ProductResponse> catalogue, Set<Long> inCart,
+			Map<String, Integer> genreWeight, int max) {
+		return catalogue.stream()
+				.filter(p -> !inCart.contains(p.getId()) && isInStock(p)
+						&& genreWeight.containsKey(p.getCategoryName()))
+				.sorted(Comparator.<ProductResponse>comparingInt(p -> -genreWeight.get(p.getCategoryName()))
+						.thenComparing(p -> -(p.getAverageRating() == null ? 0d : p.getAverageRating()))
+						.thenComparing(p -> String.valueOf(p.getName())))
+				.limit(max).map(BookstoreTools::toInfo).toList();
+	}
 
 	private static boolean isInStock(ProductResponse p) {
 		return p.getQuantity() != null && p.getQuantity() > 0;
@@ -317,7 +287,6 @@ public class BookstoreTools {
 				|| (token.length() > 3 && token.endsWith("s") && text.contains(token.substring(0, token.length() - 1)));
 	}
 
-	/** Lower-case and strip accents so 'Nguyen' matches 'Nguyễn'. */
 	private static String fold(String s) {
 		if (s == null) {
 			return "";
@@ -326,6 +295,7 @@ public class BookstoreTools {
 		return Normalizer.normalize(lower, Normalizer.Form.NFD).replaceAll("\\p{M}", "");
 	}
 
+	// "2026, harry-potter, 2nd ed." -> ["harry", "potter", "2nd", "ed"].
 	private static List<String> tokenize(String folded) {
 		List<String> tokens = new ArrayList<>();
 		for (String t : folded.split("[^\\p{L}\\p{N}]+")) {
@@ -343,6 +313,27 @@ public class BookstoreTools {
 		return text.length() <= max ? text : text.substring(0, max - 1).trim() + "…";
 	}
 
+	public record BookInfo(Long productId, String title, String category, BigDecimal price, boolean inStock,
+			int availableQuantity, Double rating, String description) {
+	}
+
+	public record SearchResult(int count, String note, List<BookInfo> books) {
+	}
+
+	private Jwt getCurrentJwt() {
+		Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+		if (auth != null && auth.getPrincipal() instanceof Jwt jwt) {
+			return jwt;
+		}
+		throw new RuntimeException("Unauthorized: No valid JWT found in security context");
+	}
+
+	public static class ToolBudgetExceededException extends RuntimeException {
+		public ToolBudgetExceededException() {
+			super("Tool-call limit reached for this message. Do not call any more tools; answer the customer now with what you already know.");
+		}
+	}
+
 	public BookstoreTools(CartService cartService, OrderService orderService, ProductService productService,
 			CategoryService categoryService) {
 		super();
@@ -351,5 +342,4 @@ public class BookstoreTools {
 		this.productService = productService;
 		this.categoryService = categoryService;
 	}
-
 }

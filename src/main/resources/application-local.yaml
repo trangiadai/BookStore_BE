@@ -34,8 +34,8 @@ spring:
                 model: llama3.2
                 options:
                     temperature: 0.2
-                    num-predict: 300   # caps how long an answer can run
-                    keep-alive: 30m    # stops the unload/reload ("Stopping...")									
+                    num-predict: 300   # caps the maximum number of output tokens the model can generate in a single reply (roughly ~200–250 English words)
+                    keep-alive: 30m    # avoiding cold-start reloads between calls.										
 jwt: 
     secret: ${SECRET_KEY}
     expiration: 3600000

@@ -6,8 +6,9 @@ package com.tgd.dto.response.chatbot;
  */
 public class BookRef {
 	private Long id;
-	private String label; // the title text to look for in the message (full title, or the short one
-							// before ':' or '(')
+	// the title text to look for in the message (full title, or the short one
+	// before ':' or '(')
+	private String label;
 
 	public BookRef(Long id, String label) {
 		super();
